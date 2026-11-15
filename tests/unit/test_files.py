@@ -193,8 +193,7 @@ def test_size_cap_catches_understated_metadata(table, monkeypatch):
 
 LOGIN_PAGE = (
     b'<!DOCTYPE html><html><head><script>var boot_data={"loggedInTeams":[],'
-    b'"isLoggedOutRedirect":true,"redirectURL":"/files-pri/T1-F1/x.txt"};</script>'
-    + b"x" * 2000
+    b'"isLoggedOutRedirect":true,"redirectURL":"/files-pri/T1-F1/x.txt"};</script>' + b"x" * 2000
 )
 
 
@@ -223,6 +222,61 @@ def test_login_page_is_an_error_not_content(table, monkeypatch):
     result = rf.read_file("FDM")
     assert result["ok"] is False
     assert "login page" in result["error"]
+
+
+class _Resp:
+    def __init__(self, data, content_type):
+        self._data = data
+        self.headers = {"Content-Type": content_type}
+
+    def read(self, n):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_group_dm_file_falls_back_to_the_agent_token(table, monkeypatch):
+    # A group DM is C-prefixed like a channel, but the relay is not in it, so the
+    # relay fetch is refused with 403 and the agent token (a member) succeeds.
+    _known_channel(table, "C0GROUP")
+    table.put_item(
+        Item={
+            "PK": "FILE#FGRP",
+            "SK": "META",
+            "file_id": "FGRP",
+            "name": "g.pdf",
+            "mimetype": "application/pdf",
+            "size": 7,
+            "url_private": "https://files.slack.com/g",
+            "channel": "C0GROUP",
+            "ts": "1.0",
+        }
+    )
+
+    def fake_urlopen(req, timeout=0):
+        if req.headers.get("Authorization") == "Bearer xoxb-relay-test":
+            raise files.urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+        return _Resp(b"PDFDATA", "application/pdf")
+
+    monkeypatch.setattr(files.urllib.request, "urlopen", fake_urlopen)
+
+    assert files.fetch_bytes(files.get_file_record("FGRP")) == b"PDFDATA"
+
+
+def test_upstream_failure_raises_fetch_error_not_a_raw_exception(table, monkeypatch):
+    _seed_file(table, file_id="F5XX", name="x.pdf", mimetype="application/pdf", size=5)
+
+    def boom(req, timeout=0):
+        raise files.urllib.error.HTTPError(req.full_url, 500, "err", {}, None)
+
+    monkeypatch.setattr(files.urllib.request, "urlopen", boom)
+
+    with pytest.raises(files.FileFetchError):
+        files.fetch_bytes(files.get_file_record("F5XX"))
 
 
 def test_dm_files_use_the_agent_token_not_the_relay(table, monkeypatch):

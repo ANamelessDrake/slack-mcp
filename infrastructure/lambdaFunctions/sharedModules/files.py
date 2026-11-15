@@ -17,6 +17,7 @@ Two guardrails live here (DESIGN.md section 8):
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from functools import lru_cache
@@ -48,6 +49,12 @@ class FileUnknown(Exception):
 
 class FileAccessDenied(Exception):
     pass
+
+
+class FileFetchError(Exception):
+    """An upstream fetch failed for a reason other than auth or size (a network
+    error, or a non-auth HTTP status from Slack). Kept distinct so the caller can
+    return a proper 502 rather than leaking a raw error or a 200 with a body."""
 
 
 def max_bytes() -> int:
@@ -140,9 +147,7 @@ def get_file_record(file_id: str) -> dict:
         if data.get("ok"):
             break
     if not data.get("ok"):
-        raise FileUnknown(
-            f"file '{file_id}' is not readable: Slack said '{data.get('error')}'"
-        )
+        raise FileUnknown(f"file '{file_id}' is not readable: Slack said '{data.get('error')}'")
 
     info = data.get("file") or {}
     shared_in = set(
@@ -183,8 +188,52 @@ def _reject_login_page(record: dict, content_type: str, data: bytes) -> None:
     )
 
 
+def _denied_message(record: dict) -> str:
+    return (
+        f"the app fetching '{record.get('name', '')}' is not authorized to see it. "
+        "A channel file needs the relay to be a member; a DM or group DM file needs "
+        "the agent app to have files:read and to be in the conversation."
+    )
+
+
+def _candidate_tokens(record: dict) -> list[str]:
+    """Bot tokens to try for this file, best first.
+
+    A DM is the calling agent's alone, so only the agent token can see it. A
+    channel is the relay's. A group DM (multi-person DM) is C-prefixed like a
+    channel, but the relay is usually not a member of it, so the agent token is
+    the fallback when the relay is refused."""
+    primary = _token_for(record)
+    tokens = [primary]
+    if not str(record.get("channel", "")).startswith("D"):
+        try:
+            agent = _agent_token()
+        except Exception:
+            agent = ""
+        if agent and agent != primary:
+            tokens.append(agent)
+    return tokens
+
+
+def _download(url: str, token: str, limit: int) -> tuple[bytes, str]:
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        content_type = resp.headers.get("Content-Type", "")
+        # Read one byte past the cap so an understated size is still caught
+        data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise FileTooLarge(f"file exceeds the {limit / 1048576:.0f} MB limit")
+    return data, content_type
+
+
 def fetch_bytes(record: dict) -> bytes:
-    """Download a file's bytes with whichever app's token can see it."""
+    """Download a file's bytes with whichever app's token can see it.
+
+    Tries the token that should own the file and, for a channel or group DM,
+    falls back to the agent token when the relay is refused (a group DM the relay
+    is not a member of). An auth failure raises FileAccessDenied, a size overrun
+    FileTooLarge, and any other upstream failure FileFetchError, so the caller
+    maps each to a proper status instead of leaking a raw error."""
     limit = max_bytes()
     declared = int(record.get("size", 0) or 0)
     if declared > limit:
@@ -192,15 +241,35 @@ def fetch_bytes(record: dict) -> bytes:
             f"file is {declared / 1048576:.1f} MB, over the {limit / 1048576:.0f} MB limit"
         )
 
-    req = urllib.request.Request(
-        record["url_private"],
-        headers={"Authorization": f"Bearer {_token_for(record)}"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        content_type = resp.headers.get("Content-Type", "")
-        # Read one byte past the cap so an understated size is still caught
-        data = resp.read(limit + 1)
-    if len(data) > limit:
-        raise FileTooLarge(f"file exceeds the {limit / 1048576:.0f} MB limit")
-    _reject_login_page(record, content_type, data)
-    return data
+    denied = None
+    fetch_error = None
+    for token in _candidate_tokens(record):
+        try:
+            data, content_type = _download(record["url_private"], token, limit)
+        except FileTooLarge:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                denied = FileAccessDenied(_denied_message(record))
+                continue
+            fetch_error = FileFetchError(
+                f"Slack returned HTTP {e.code} fetching '{record.get('name', '')}'"
+            )
+            continue
+        except urllib.error.URLError as e:
+            fetch_error = FileFetchError(
+                f"could not reach Slack to fetch '{record.get('name', '')}': {e.reason}"
+            )
+            continue
+        try:
+            _reject_login_page(record, content_type, data)
+        except FileAccessDenied as e:
+            denied = e
+            continue
+        return data
+
+    if denied is not None:
+        raise denied
+    if fetch_error is not None:
+        raise fetch_error
+    raise FileAccessDenied(_denied_message(record))

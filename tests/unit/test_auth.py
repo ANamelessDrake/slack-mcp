@@ -83,6 +83,25 @@ def test_file_route_neutralizes_hostile_metadata(client, monkeypatch):
     assert disposition == 'attachment; filename="evil__X-Injected__yes___rm_-rf__.html"'
 
 
+def test_file_route_error_never_returns_200_with_a_body(client, monkeypatch):
+    # Under response streaming an uncaught fetch error once came back as a 200
+    # whose body was an error JSON, which a client saved as the file. A failed
+    # fetch must return a real error status, never 200.
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "get_file_record", lambda fid: {"name": "x", "size": 1})
+
+    def boom(_record):
+        raise RuntimeError("client error (SendRequest)")
+
+    monkeypatch.setattr(app_module, "fetch_bytes", boom)
+
+    resp = client.get("/files/F1", headers=AUTH)
+
+    assert resp.status_code == 502
+    assert resp.status_code != 200
+
+
 def test_mcp_initialize_with_valid_token(client):
     resp = client.post("/mcp", json=INITIALIZE, headers={**MCP_HEADERS, **AUTH})
     assert resp.status_code == 200

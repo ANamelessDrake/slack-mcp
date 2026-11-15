@@ -16,6 +16,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from sharedModules.files import (
     FileAccessDenied,
+    FileFetchError,
     FileTooLarge,
     FileUnknown,
     fetch_bytes,
@@ -63,6 +64,14 @@ async def serve_file(request):
         return PlainTextResponse(str(e), status_code=413)
     except FileAccessDenied as e:
         return PlainTextResponse(str(e), status_code=403)
+    except FileFetchError as e:
+        return PlainTextResponse(str(e), status_code=502)
+    except Exception:
+        # Never let an unexpected error escape to the adapter. Under response
+        # streaming an uncaught error can surface as a 200 with an error body,
+        # which a client then saves as the file. Always return a real status.
+        logging.exception("serve_file failed for %s", file_id)
+        return PlainTextResponse("file download failed", status_code=502)
 
     # The uploader controls both the filename and the reported mimetype, so
     # neither is echoed back raw: a name could inject headers, and serving an
