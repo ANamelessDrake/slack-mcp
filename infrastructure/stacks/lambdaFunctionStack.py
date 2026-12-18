@@ -87,6 +87,10 @@ class LambdaFunctionsStack(Stack):
                 "MCP_TOKEN_SECRET_PREFIX": f"{secret_prefix}-McpToken-",
                 "AGENT_IDS": ",".join(a["id"] for a in config["agents"]),
                 "DEFAULT_AGENT_ID": config["default_agent_id"],
+                # Source-IP allowlist (auth/ipgate.py). Comma-separated DDNS
+                # names; empty disables the gate. MCP function only: the ingest
+                # function must stay reachable from Slack's servers.
+                "ALLOWED_CLIENT_HOSTNAMES": ",".join(config.get("allowed_client_hostnames", [])),
                 # Names the owner in the server's confidentiality policy
                 # (sharedModules/policy.py); optional, generic phrasing if unset.
                 "OWNER_NAME": config.get("owner_name", ""),

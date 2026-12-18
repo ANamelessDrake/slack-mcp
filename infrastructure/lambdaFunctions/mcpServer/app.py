@@ -12,6 +12,7 @@ where consecutive requests may hit different containers.
 import logging
 
 from auth.bearer import BearerAuthMiddleware
+from auth.ipgate import IpAllowlistMiddleware
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from sharedModules.files import (
@@ -43,7 +44,11 @@ mcp = FastMCP(
 register_all(mcp)
 
 app = mcp.streamable_http_app()
+# Added last = runs first: IP check, then bearer. Bearer is the primary
+# auth; the IP allowlist is defense-in-depth so a leaked token is useless
+# off the operator's network. A no-op unless ALLOWED_CLIENT_HOSTNAMES is set.
 app.add_middleware(BearerAuthMiddleware)
+app.add_middleware(IpAllowlistMiddleware)
 
 
 async def health(_request):
