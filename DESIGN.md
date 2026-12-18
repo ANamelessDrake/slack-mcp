@@ -356,7 +356,7 @@ and integers only, defaults for everything optional, imperative descriptions.
 | `check_messages` | `channel?` (multi), `limit?`, `mentions_only?`, `from_user?` | Drains inbox past session cursor |
 | `wait_for_messages` | `timeout_seconds?` (max 840), `channel?` (multi), `mentions_only?`, `from_user?` | Long-poll; the "session" primitive |
 | `read_history` | `channel`, `limit?` | Recent history from the store (works in agent DMs); non-consuming |
-| `read_thread` | `channel`, `thread_ts` | Full thread via the relay (not available in agent DMs) |
+| `read_thread` | `channel`, `thread_ts` | Full thread via the relay, falling back to the agent token for DMs and group DMs |
 | `list_channels` | none | Channels the relay is a member of |
 | `list_members` | `channel` | Channel membership with resolved names and bot flags (relay's existing scopes) |
 | `find_channel` | `name` | Resolve a channel's ID from its name |

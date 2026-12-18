@@ -426,6 +426,51 @@ def test_read_thread_maps_messages(monkeypatch):
     assert kwargs["ts"] == "1.0"
 
 
+def test_read_thread_falls_back_to_agent_for_group_dm(monkeypatch):
+    # The relay is not in a group DM, so conversations.replies there is
+    # channel_not_found; the calling agent is a member and can read it.
+    class Relay:
+        def conversations_replies(self, **kw):
+            raise SlackApiError("boom", {"error": "channel_not_found"})
+
+    class Agent:
+        def __init__(self):
+            self.calls = []
+
+        def conversations_replies(self, **kw):
+            self.calls.append(kw)
+            return {"messages": [{"user": "U1", "text": "in the group", "ts": "9.0"}]}
+
+    agent = Agent()
+    monkeypatch.setattr(rt, "relay_client", lambda: Relay())
+    monkeypatch.setattr(rt, "agent_client", lambda aid: agent)
+    monkeypatch.setattr(rt, "current_agent_id", lambda: "wilma")
+
+    result = rt.read_thread("C0C2UE5BM3N", "9.0")
+
+    assert result["ok"] is True
+    assert [m["text"] for m in result["messages"]] == ["in the group"]
+    assert agent.calls[0]["channel"] == "C0C2UE5BM3N"
+
+
+def test_read_thread_non_membership_error_is_not_retried(monkeypatch):
+    # A real error (not a relay-blind-spot one) is returned, not masked by a retry
+    class Relay:
+        def conversations_replies(self, **kw):
+            raise SlackApiError("boom", {"error": "ratelimited"})
+
+    def no_agent(_aid):
+        raise AssertionError("agent fallback must not run for a non-membership error")
+
+    monkeypatch.setattr(rt, "relay_client", lambda: Relay())
+    monkeypatch.setattr(rt, "agent_client", no_agent)
+
+    result = rt.read_thread("C123", "1.0")
+
+    assert result["ok"] is False
+    assert result["error"] == "ratelimited"
+
+
 def test_list_channels_maps_fields(monkeypatch):
     fake = FakeClient(
         response={

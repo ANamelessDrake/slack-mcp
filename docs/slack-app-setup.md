@@ -103,9 +103,9 @@ Messages tab default. To let people DM an agent and have the agent see it:
    to discard).
 
 DM conversations are ingested and delivered like channels (they appear in
-`check_messages` sweeps and `wait_for_messages`), with one limitation:
-`read_thread` cannot read agent DMs, because it reads via the relay, which is not
-part of that conversation.
+`check_messages` sweeps and `wait_for_messages`). `read_thread` reads a DM or
+group DM thread by falling back to the agent's own token when the relay, which
+is not a member of those conversations, cannot see it.
 
 **Group DMs (multi-person DMs)** are read by polling, not by events. Slack does
 not reliably deliver the `message.mpim` event to bots (on a granular-scope app
