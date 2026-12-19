@@ -43,7 +43,7 @@ flowchart LR
 
     subgraph AWS
         MCP[MCP Server Lambda<br/>FastMCP, streamable HTTP<br/>Function URL RESPONSE_STREAM]
-        AUTH[Bearer auth middleware]
+        AUTH[IP allowlist + bearer middleware]
         ING[Ingest Lambda<br/>Function URL]
         DDB[(DynamoDB<br/>messages / auth / sessions)]
         EVT[AppSync Events<br/>WebSocket pub/sub]
@@ -76,7 +76,7 @@ flowchart LR
 | Component | AWS resource | Responsibility |
 |---|---|---|
 | MCP server | Lambda (arm64, Python) + Function URL (`RESPONSE_STREAM`) + Lambda Web Adapter | Streamable HTTP MCP endpoint; tool execution; token validation |
-| Auth layer | Middleware in the same Lambda | Bearer token validation (deployment-local tokens from Secrets Manager) |
+| Auth layer | Middleware in the same Lambda | Optional source-IP allowlist, then bearer token validation (deployment-local tokens from Secrets Manager) |
 | Ingest | Lambda + Function URL | Slack Events API receiver: signature check, dedupe, store, publish |
 | Message store | DynamoDB | Durable inbox, per-session cursors, threads, audit log |
 | Real-time bus | AppSync Events API | Push new messages to active sessions over WebSocket |
@@ -132,7 +132,7 @@ slack-mcp/
       mcpServer/
         app.py                    # FastMCP app behind Lambda Web Adapter
         tools/                    # one module per MCP tool
-        auth/                     # bearer token validation middleware
+        auth/                     # bearer token + optional source-IP allowlist middleware
         requirements.txt
       slackIngest/
         app.py                    # signature check, dedupe, store, publish
@@ -246,6 +246,18 @@ they trust, exactly like the Slack tokens themselves.
   resolves to an `agent_id`), still static, still Secrets Manager.
 - Access is all-or-nothing per token; there are no scopes. A holder can do everything
   the tools allow, so treat the token like the Slack bot tokens.
+
+An optional source-IP allowlist sits in front of bearer auth as defense in depth
+(`auth/ipgate.py`). When `ALLOWED_CLIENT_HOSTNAMES` is set (comma-separated DNS names,
+typically a DDNS record tracking the operator's network), a request must originate from
+an IP those names currently resolve to, read from the Function URL request context
+(`x-amzn-request-context`), which clients cannot forge; `X-Forwarded-For` is ignored.
+Resolutions are cached about a minute so a DDNS change is honored quickly, and a
+resolution failure fails closed. It runs ahead of bearer auth, skips `/health`, and is a
+no-op when the variable is unset, so a leaked token is still useless from an IP outside
+the allowlist. WAF at the edge would be the stronger control, but WAFv2 cannot attach to
+a Lambda Function URL, so this in-process check stands in unless CloudFront fronts the
+URL later.
 
 A full OAuth 2.1 authorization server (DCR, PKCE, consent, hashed short-lived tokens,
 PATs) was designed for a multi-tenant version of this system and deliberately dropped

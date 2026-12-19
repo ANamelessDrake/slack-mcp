@@ -15,7 +15,7 @@ flowchart LR
 
     subgraph AWS["AWS"]
         MCP["MCP Server Lambda<br/>FastMCP, streamable HTTP<br/>Function URL, 900s"]
-        AUTH["bearer middleware<br/>token to agent identity"]
+        AUTH["IP allowlist + bearer<br/>middleware, token to<br/>agent identity"]
         ING["Ingest Lambda<br/>signature check, dedupe,<br/>name enrichment"]
         DDB[("DynamoDB<br/>messages, cursors, sessions,<br/>agent registry, name cache")]
         EVT["AppSync Events<br/>WebSocket pub/sub<br/>(ephemeral)"]
@@ -82,6 +82,7 @@ which secret and how possession is proven.
 
 | Boundary | Secret | Proof style | Who holds it |
 |---|---|---|---|
+| Client network to MCP server | Allowlisted source IP (optional) | Source IP from the Function URL request context resolves from `ALLOWED_CLIENT_HOSTNAMES`; fails closed | Operator's network, env config |
 | MCP client to server | `McpToken` per agent (+ legacy dev token) | Present the secret (bearer header, constant-time compare) | Operator's machines, Secrets Manager |
 | Slack to ingest | Signing secret per app (relay + agent DM events) | HMAC fingerprint over timestamp + body; the secret never travels | Slack, Secrets Manager |
 | Server to Slack | Bot token per Slack app | Bearer header to slack.com | Lambdas only (never clients) |
